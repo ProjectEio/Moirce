@@ -17,8 +17,7 @@ public sealed record KeyInput(string Key, KeyPhase Phase = KeyPhase.Press) : Gam
 public sealed record TextInput(string Text) : GameInput;
 
 public sealed record SessionCapabilities(bool BackgroundCapture, bool BackgroundInput,
-    bool Touch, bool Mouse, bool Keyboard, bool Text, bool Scroll,
-    string PresentationSemantics, IReadOnlyList<string> Limitations);
+    bool Touch, bool Mouse, bool Keyboard, bool Text, bool Scroll);
 
 public sealed record VideoOptions(int FramesPerSecond = 30, int Bitrate = 8_000_000,
     int KeyFrameInterval = 60)

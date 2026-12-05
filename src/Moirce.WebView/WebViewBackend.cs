@@ -51,9 +51,7 @@ internal sealed class WebViewSession : IGameSession, IWebViewExtension
     private string? temporaryProfile;
     internal Task Ready => ready.Task;
     public PresentationMode Presentation { get; private set; }
-    public SessionCapabilities Capabilities { get; } = new(true, true, true, true, true, true, true,
-        "Foreground shows and activates the browser window; Background moves its render window off-screen while retaining the page.",
-        ["Requires an installed WebView2 Evergreen Runtime.", "Background rendering behavior depends on the web game's own visibility/focus policy."]);
+    public SessionCapabilities Capabilities { get; } = new(true, true, true, true, true, true, true);
 
     public WebViewSession(WebViewLaunchOptions options)
     {
@@ -99,10 +97,9 @@ internal sealed class WebViewSession : IGameSession, IWebViewExtension
         finally
         {
             lifetime.Cancel(); capture.DisposeAsync().AsTask().GetAwaiter().GetResult();
-            // Explicit user profiles persist; only our unique temporary profile is disposable.
             if (temporaryProfile != null)
             {
-                long deadline = Environment.TickCount64 + 3000;
+                long deadline = Environment.TickCount64 + 1000;
                 while (true)
                 {
                     try { Directory.Delete(temporaryProfile, true); break; }
@@ -110,7 +107,7 @@ internal sealed class WebViewSession : IGameSession, IWebViewExtension
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                     {
                         if (Environment.TickCount64 >= deadline) break;
-                        Thread.Sleep(50);
+                        Thread.Sleep(10);
                     }
                 }
             }
@@ -191,14 +188,14 @@ internal sealed class WebViewSession : IGameSession, IWebViewExtension
                 var area = Screen.PrimaryScreen!.WorkingArea;
                 form!.Location = new(area.Left + Math.Max(0, (area.Width - form.Width) / 2), area.Top + Math.Max(0, (area.Height - form.Height) / 2));
                 form.Activate();
+                Presentation = mode;
+                return Task.FromResult(true);
             }
-            else
-            {
-                bool wasForeground = WindowNative.GetForegroundWindow() == form!.Handle;
-                form.Location = new(-16000, -16000);
-                if (wasForeground && previousForeground != 0) WindowNative.SetForegroundWindow(previousForeground);
-            }
-            Presentation = mode; return Task.FromResult(true);
+            bool wasForeground = WindowNative.GetForegroundWindow() == form!.Handle;
+            form.Location = new(-16000, -16000);
+            if (wasForeground && previousForeground != 0) WindowNative.SetForegroundWindow(previousForeground);
+            Presentation = mode;
+            return Task.FromResult(true);
         }, cancellationToken).ConfigureAwait(false);
     }
     public async ValueTask SendInputAsync(GameInput input, CancellationToken cancellationToken = default)

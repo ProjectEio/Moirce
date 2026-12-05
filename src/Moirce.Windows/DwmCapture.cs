@@ -8,7 +8,6 @@ using Vortice.Mathematics;
 
 namespace Moirce.Windows;
 
-/// <summary>Capture the client area as an owned GPU snapshot. Thread must belong to the target desktop.</summary>
 public sealed class DwmCapture : IDisposable
 {
     private readonly object gate = new();
@@ -66,7 +65,9 @@ public sealed class DwmCapture : IDisposable
             }
             if (source == null || sharedHandle != handle)
             {
-                source?.Dispose(); source = device.OpenSharedResource<ID3D11Texture2D>(handle); sharedHandle = handle;
+                source?.Dispose();
+                source = device.OpenSharedResource<ID3D11Texture2D>(handle);
+                sharedHandle = handle;
             }
             UpdateId = update;
             var region = WindowNative.ClientArea(window);
@@ -90,7 +91,6 @@ public sealed class DwmCapture : IDisposable
             });
             try
             {
-                // One GPU crop/copy gives the caller stable ownership; no staging texture or image readback.
                 context!.CopySubresourceRegion(output, 0, 0, 0, 0, source, 0,
                     new Box(region.X, region.Y, 0, region.X + region.Width, region.Y + region.Height, 1));
                 GpuSync.WaitForQuery(context, completed!, () => $"GPU snapshot did not finish (device status: {device.DeviceRemovedReason}).");

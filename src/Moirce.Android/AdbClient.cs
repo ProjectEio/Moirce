@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Reflection;
 using System.Security.Cryptography;
 
 namespace Moirce.Android;
@@ -82,7 +81,6 @@ public sealed class AdbClient
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken); timeout.CancelAfter(TimeSpan.FromSeconds(30));
         try
         {
-            // Keep one-time pairing codes off command lines and logs.
             await process.StandardInput.WriteLineAsync(code.AsMemory(), timeout.Token).ConfigureAwait(false);
             process.StandardInput.Close();
             Task<string> output = process.StandardOutput.ReadToEndAsync(timeout.Token);

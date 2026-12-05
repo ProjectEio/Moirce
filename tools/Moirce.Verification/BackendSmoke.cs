@@ -12,7 +12,7 @@ internal static class BackendSmoke
             await using var session = await new Moirce.WebView.WebViewBackend().LaunchAsync(new(Html:
                 "<html style='background:rgb(0,0,139);height:100%'><body><input id='text'><script>window.clicks=0;document.addEventListener('mousedown',()=>window.clicks++);</script></body></html>",
                 Width: 640, Height: 480));
-            await Task.Delay(500);
+            await Task.Delay(80);
             using (var frame = await session.CaptureFrameAsync())
             {
                 GpuFixtureVerifier.AssertBlue(frame, "Web GPU color mismatch.");
@@ -123,7 +123,7 @@ internal static class BackendSmoke
                     if (++packets >= 12) break;
                 }
                 await video.StopAsync();
-                await Task.Delay(300, timeout.Token);
+                await Task.Delay(40, timeout.Token);
                 if (preview.Completion.IsCompleted) { await preview.Completion; throw new IOException("Encoder shutdown stopped the preview."); }
                 using var snapshot = await session.CaptureFrameAsync(timeout.Token);
                 GpuFixtureVerifier.AssertBlue(snapshot);

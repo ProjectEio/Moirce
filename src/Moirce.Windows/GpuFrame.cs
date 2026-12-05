@@ -18,11 +18,16 @@ public sealed class GpuFrame : GameFrame
     public GpuFrame(ID3D11Texture2D texture, nint device, TimeSpan timestamp, Action<ID3D11Texture2D>? release = null,
         int? width = null, int? height = null, uint subresourceIndex = 0)
     {
-        this.texture = texture; this.device = device; Marshal.AddRef(device);
+        this.texture = texture;
+        this.device = device;
+        Marshal.AddRef(device);
         this.release = release ?? (t => t.Dispose());
         var description = texture.Description;
-        Width = width ?? (int)description.Width; Height = height ?? (int)description.Height; Timestamp = timestamp;
-        Format = (GpuPixelFormat)description.Format; SubresourceIndex = subresourceIndex;
+        Width = width ?? (int)description.Width;
+        Height = height ?? (int)description.Height;
+        Timestamp = timestamp;
+        Format = (GpuPixelFormat)description.Format;
+        SubresourceIndex = subresourceIndex;
     }
     public override void Dispose()
     {

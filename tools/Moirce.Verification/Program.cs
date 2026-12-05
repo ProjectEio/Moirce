@@ -2,7 +2,6 @@ using System.Text.Json;
 
 namespace Moirce.Verification;
 
-// Standalone C# integration fixture and independent desktop return guard.
 internal static class Program
 {
     internal static readonly JsonSerializerOptions Json = new() { WriteIndented = true };

@@ -94,4 +94,58 @@ public static class WindowNative
         [FieldOffset(32)] public nuint Extra;
         [FieldOffset(24)] public nuint KeyboardExtra;
     }
+    [StructLayout(LayoutKind.Sequential)] private struct Msg { public nint Hwnd; public uint Message; public nuint WParam; public nint LParam; public uint Time; public Point Pt; }
+    private delegate void WinEventProc(nint hook, uint ev, nint hwnd, int idObject, int idChild, uint eventThread, uint time);
+    [DllImport("user32", SetLastError = true)] private static extern nint SetWinEventHook(uint min, uint max, nint module, WinEventProc proc, uint pid, uint tid, uint flags);
+    [DllImport("user32")] private static extern bool UnhookWinEvent(nint hook);
+    [DllImport("user32")] private static extern int GetMessage(out Msg msg, nint hwnd, uint min, uint max);
+    [DllImport("user32")] private static extern bool PeekMessage(out Msg msg, nint hwnd, uint min, uint max, uint remove);
+    [DllImport("user32", SetLastError = true)] private static extern bool PostThreadMessage(uint tid, uint msg, nuint wparam, nint lparam);
+
+    public static async Task<nint> WaitForWindowAsync(int processId, Func<nint> find, string? desktopName = null, CancellationToken cancellationToken = default)
+    {
+        nint existing = find();
+        if (existing != 0) return existing;
+        var tcs = new TaskCompletionSource<nint>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            nint desktop = 0, hook = 0;
+            uint tid = GetCurrentThreadId();
+            CancellationTokenRegistration cancel = default;
+            try
+            {
+                if (desktopName != null && ObjectName(GetThreadDesktop(tid)) != desktopName)
+                {
+                    desktop = Check(OpenDesktop(desktopName, 0, false, DesktopAccess));
+                    Check(SetThreadDesktop(desktop));
+                }
+                _ = PeekMessage(out _, 0, 0, 0, 0);
+                cancel = cancellationToken.Register(() => PostThreadMessage(tid, 0x0012, 0, 0));
+                if (cancellationToken.IsCancellationRequested) { tcs.TrySetCanceled(cancellationToken); return; }
+                WinEventProc callback = (_, _, hwnd, idObject, idChild, _, _) =>
+                {
+                    if (idObject != 0 || idChild != 0 || hwnd == 0) return;
+                    nint found = find();
+                    if (found != 0 && tcs.TrySetResult(found)) PostThreadMessage(tid, 0x0012, 0, 0);
+                };
+                hook = Check(SetWinEventHook(0x8000, 0x8002, 0, callback, (uint)processId, 0, 0));
+                nint afterHook = find();
+                if (afterHook != 0) { tcs.TrySetResult(afterHook); return; }
+                while (!cancellationToken.IsCancellationRequested && GetMessage(out _, 0, 0, 0) > 0 && !tcs.Task.IsCompleted) { }
+                tcs.TrySetCanceled(cancellationToken);
+                GC.KeepAlive(callback);
+            }
+            catch (Exception error) { tcs.TrySetException(error); }
+            finally
+            {
+                cancel.Dispose();
+                if (hook != 0) UnhookWinEvent(hook);
+                if (desktop != 0) CloseDesktop(desktop);
+            }
+        }) { IsBackground = true, Name = "Moirce window wait" };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        try { return await tcs.Task.WaitAsync(cancellationToken).ConfigureAwait(false); }
+        finally { thread.Join(); }
+    }
 }

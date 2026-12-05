@@ -10,7 +10,6 @@ public sealed record WindowLaunchOptions(nint WindowHandle = 0, string? Executab
 public sealed record NativeWindowInfo(nint Handle, int ProcessId, string Title, string ClassName, int ClientWidth, int ClientHeight);
 public interface INativeWindowExtension { nint WindowHandle { get; } bool OwnsProcess { get; } }
 
-/// <summary>Attach or launch on the normal desktop, including MuMu. Attaching never owns the emulator process.</summary>
 public sealed class WindowBackend : IGameBackend<WindowLaunchOptions>
 {
     public static IReadOnlyList<NativeWindowInfo> ListWindows()
@@ -40,11 +39,9 @@ public sealed class WindowBackend : IGameBackend<WindowLaunchOptions>
                 if (launch.ExecutablePath == null || !File.Exists(launch.ExecutablePath)) throw new FileNotFoundException("Specify an existing HWND or executable.");
                 process = new OwnedProcess(Path.GetFullPath(launch.ExecutablePath), launch.Arguments ?? [], WindowNative.InputDesktopName(), launch.WorkingDirectory);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken); timeout.CancelAfter(TimeSpan.FromSeconds(30));
-                while (window == 0)
-                {
-                    window = ListWindows().Where(w => w.ProcessId == process.Id).OrderByDescending(w => (long)w.ClientWidth * w.ClientHeight).FirstOrDefault()?.Handle ?? 0;
-                    if (window == 0) await Task.Delay(25, timeout.Token).ConfigureAwait(false);
-                }
+                window = await WindowNative.WaitForWindowAsync(process.Id,
+                    () => ListWindows().Where(w => w.ProcessId == process.Id).OrderByDescending(w => (long)w.ClientWidth * w.ClientHeight).FirstOrDefault()?.Handle ?? 0,
+                    cancellationToken: timeout.Token).ConfigureAwait(false);
             }
             if (!WindowNative.IsWindow(window)) throw new ArgumentException("The selected HWND no longer exists.");
             uint thread = WindowNative.GetWindowThreadProcessId(window, out _);
@@ -73,10 +70,7 @@ internal sealed class WindowSession(nint window, OwnedProcess? process) : IGameS
     public nint WindowHandle => window;
     public bool OwnsProcess => process != null;
     public PresentationMode Presentation { get; private set; } = PresentationMode.Foreground;
-    public SessionCapabilities Capabilities { get; } = new(true, true, false, true, true, true, true,
-        "Normal desktop window: Foreground activates it; Background sends it behind other windows without minimizing.",
-        ["Minimized/protected windows may not produce WGC frames.", "Background messages depend on the application's input implementation.",
-         "Native embedding requires compatible DPI awareness and restores the source on close."]);
+    public SessionCapabilities Capabilities { get; } = new(true, true, false, true, true, true, true);
     public ValueTask<GameFrame> CaptureFrameAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
@@ -121,18 +115,18 @@ internal sealed class WindowSession(nint window, OwnedProcess? process) : IGameS
         await inputGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (mode == Presentation) return;
             if (mode == PresentationMode.Background)
             {
                 input.Release(window, desktopName);
                 WindowNative.Check(WindowNative.SetWindowPos(window, 1, 0, 0, 0, 0, 0x0013));
                 if (WindowNative.GetForegroundWindow() == window && previousForeground != 0 && previousForeground != window)
                     WindowNative.SetForegroundWindow(previousForeground);
+                Presentation = mode;
+                return;
             }
-            else
-            {
-                if (WindowNative.GetForegroundWindow() != window) previousForeground = WindowNative.GetForegroundWindow();
-                WindowNative.SetForegroundWindow(window);
-            }
+            if (WindowNative.GetForegroundWindow() != window) previousForeground = WindowNative.GetForegroundWindow();
+            WindowNative.SetForegroundWindow(window);
             Presentation = mode;
         }
         finally { inputGate.Release(); }
@@ -142,20 +136,19 @@ internal sealed class WindowSession(nint window, OwnedProcess? process) : IGameS
         VideoStream.StartAsync(this, options, cancellationToken, lifetime.Token);
     public async ValueTask DisposeAsync()
     {
-        if (disposed) return; disposed = true; lifetime.Cancel();
+        if (disposed) return;
+        disposed = true;
+        lifetime.Cancel();
         try { await windows.DisposeAsync().ConfigureAwait(false); }
         finally
         {
             try { await capture.DisposeAsync().ConfigureAwait(false); }
             finally
             {
-                try { input.Release(window, desktopName); }
-                finally
-                {
-                    process?.Dispose();
-                    if (previousForeground != 0 && previousForeground != window) WindowNative.SetForegroundWindow(previousForeground);
-                    lifetime.Dispose();
-                }
+                input.Release(window, desktopName);
+                process?.Dispose();
+                if (previousForeground != 0 && previousForeground != window) WindowNative.SetForegroundWindow(previousForeground);
+                lifetime.Dispose();
             }
         }
     }

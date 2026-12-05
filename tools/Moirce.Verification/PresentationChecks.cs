@@ -62,7 +62,7 @@ internal static class PresentationChecks
             {
                 await using (var embedded = await session.CreateVideoWindowAsync(new(Width: 640, Height: 480, Mode: VideoWindowMode.EmbedNativeWindow, Visible: false), timeout.Token))
                 {
-                    await Task.Delay(200, timeout.Token);
+                    await Task.Delay(40, timeout.Token);
                     Console.WriteLine($"Native host: 0x{embedded.Handle:X}, completion={embedded.Completion.Status}, visible={WindowNative.IsWindowVisible(embedded.Handle)}");
                     using var capture = await WgcCapture.CreateAsync(embedded.Handle, timeout.Token);
                     using var frame = await capture.CaptureAsync(timeout.Token); GpuFixtureVerifier.AssertBlue(frame);
@@ -87,14 +87,14 @@ internal static class PresentationChecks
             nint handle = owner.GetExtension<Moirce.Desktop.INativeWindowExtension>()!.WindowHandle;
             WindowNative.Check(WindowNative.SendMessageTimeout(handle, FixtureWindow.CommandMessage, 7, 0, 2, 1500, out var response));
             if (response != 1) throw new IOException("The selected normal window is not the fixture.");
-            await Task.Delay(100, timeout.Token);
+            await Task.Delay(30, timeout.Token);
             await using var attached = await new Moirce.Desktop.WindowBackend().LaunchAsync(new(WindowHandle: handle), timeout.Token);
             using (var frame = await attached.CaptureFrameAsync(timeout.Token)) { GpuFixtureVerifier.AssertBlue(frame); Console.WriteLine($"Attached normal window GPU client frame: {frame.Width}x{frame.Height}"); }
             await using (var preview = await attached.CreateVideoWindowAsync(new(Visible: false), timeout.Token))
             { await preview.ResizeAsync(640, 480, timeout.Token); }
             await using (var embedded = await attached.CreateVideoWindowAsync(new(Mode: VideoWindowMode.EmbedNativeWindow, Width: 640, Height: 480, Title: "Moirce integration check"), timeout.Token))
             {
-                await Task.Delay(150, timeout.Token);
+                await Task.Delay(40, timeout.Token);
                 using var frame = await attached.CaptureFrameAsync(timeout.Token); GpuFixtureVerifier.AssertBlue(frame);
                 Console.WriteLine($"Embedded child GPU client capture: {frame.Width}x{frame.Height}");
             }
@@ -103,7 +103,7 @@ internal static class PresentationChecks
             await active.Completion.WaitAsync(TimeSpan.FromSeconds(5));
             var area = WindowNative.ClientArea(handle);
             if (area.Width != 320 || area.Height != 240) throw new IOException("Embedding failed to restore the original client size.");
-            await Task.Delay(200, timeout.Token);
+            await Task.Delay(40, timeout.Token);
             using (var frame = await owner.CaptureFrameAsync(timeout.Token)) GpuFixtureVerifier.AssertBlue(frame);
             Console.WriteLine("Attach, client capture, native restoration, session-stop and non-owned process survival passed.");
             return 0;

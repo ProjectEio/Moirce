@@ -149,9 +149,12 @@ internal static class DesktopChecks
                 using var ready = EventWaitHandle.OpenExisting(signal + ".ready");
                 using var cancel = EventWaitHandle.OpenExisting(signal + ".cancel");
                 using var parent = Process.GetProcessById(parentPid);
+                using var parentExited = new ManualResetEvent(false);
+                parent.EnableRaisingEvents = true;
+                parent.Exited += (_, _) => parentExited.Set();
+                if (parent.HasExited) parentExited.Set();
                 ready.Set();
-                long deadline = Environment.TickCount64 + seconds * 1000L;
-                while (!cancel.WaitOne(50) && !parent.HasExited && Environment.TickCount64 < deadline) { }
+                WaitHandle.WaitAny([cancel, parentExited], seconds * 1000);
                 if (WindowNative.InputDesktopName() == ownedName)
                 {
                     WindowNative.OnDesktop(owned, () => WindowNative.SetCursorPos(cursor.X, cursor.Y));

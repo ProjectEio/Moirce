@@ -9,10 +9,13 @@ public sealed class WindowInput
     private readonly HashSet<ushort> injectedKeys = [];
     public void Send(nint window, GameInput input, bool systemInput, string desktopName)
     {
-        if (systemInput && WindowNative.InputDesktopName() != desktopName)
-            throw new InvalidOperationException("The session desktop is not active; refusing global input.");
-        if (systemInput && WindowNative.GetForegroundWindow() != window)
-            throw new InvalidOperationException("The game window is not foreground; refusing global input.");
+        if (systemInput)
+        {
+            if (WindowNative.InputDesktopName() != desktopName)
+                throw new InvalidOperationException("The session desktop is not active; refusing global input.");
+            if (WindowNative.GetForegroundWindow() != window)
+                throw new InvalidOperationException("The game window is not foreground; refusing global input.");
+        }
         switch (input)
         {
             case PointerInput pointer:
@@ -90,7 +93,6 @@ public sealed class WindowInput
         }
         void Post(uint message, nuint wp, nint lp) => WindowNative.Check(WindowNative.PostMessage(window, message, wp, lp));
     }
-    // Release only keys/buttons injected by this session while its desktop is still active.
     public void Release(nint window, string desktopName)
     {
         if (WindowNative.InputDesktopName() == desktopName)

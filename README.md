@@ -33,7 +33,7 @@
 
 | 成员 | 用途 | 生命周期与说明 |
 | --- | --- | --- |
-| `Capabilities` | 查询能力与语义 | 包含 `BackgroundCapture`、`BackgroundInput`、输入类型标记及注意事项 |
+| `Capabilities` | 查询能力支持标记 | 包含 `BackgroundCapture`、`BackgroundInput` 与各输入类型支持标记 |
 | `Presentation` | 当前前后台状态 | `PresentationMode.Foreground` 或 `Background` |
 | `CaptureFrameAsync` | 获取单帧 GPU 纹理 | 返回调用方拥有的 `GameFrame`，使用完毕后必须 `Dispose` |
 | `StreamFramesAsync` | 持续获取最新 GPU 纹理流 | 适合视觉识别与自动化主循环；Android 复用设备编码器与 GPU 解码器并丢弃过期帧 |

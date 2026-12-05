@@ -45,10 +45,7 @@ internal sealed class DesktopSession : IGameSession, IIsolatedDesktopExtension
     public nint WindowHandle { get; private set; }
     public int ProcessId => process?.Id ?? 0;
     public PresentationMode Presentation { get; private set; }
-    public SessionCapabilities Capabilities { get; } = new(true, true, false, true, true, true, true,
-        "Foreground activates the owned Windows desktop; Background restores the original input desktop.",
-        ["DWM shared surface is an undocumented Windows API.", "Background input targets Win32 messages; Raw Input games may require a different input backend.",
-         "Capture covers the selected game window's client area, not the entire desktop."]);
+    public SessionCapabilities Capabilities { get; } = new(true, true, false, true, true, true, true);
 
     public DesktopSession()
     {
@@ -71,11 +68,7 @@ internal sealed class DesktopSession : IGameSession, IIsolatedDesktopExtension
         process = new OwnedProcess(Path.GetFullPath(options.ExecutablePath), options.Arguments ?? [], DesktopName, options.WorkingDirectory);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
         timeout.CancelAfter(options.WindowTimeout ?? TimeSpan.FromSeconds(30));
-        while (WindowHandle == 0)
-        {
-            WindowHandle = await dispatcher.InvokeAsync(FindMainWindow, timeout.Token).ConfigureAwait(false);
-            if (WindowHandle == 0) await Task.Delay(25, timeout.Token).ConfigureAwait(false);
-        }
+        WindowHandle = await WindowNative.WaitForWindowAsync(process.Id, FindMainWindow, DesktopName, timeout.Token).ConfigureAwait(false);
     }
     private nint FindMainWindow()
     {
@@ -134,12 +127,13 @@ internal sealed class DesktopSession : IGameSession, IIsolatedDesktopExtension
             {
                 if (WindowNative.InputDesktopName() != OriginalDesktopName)
                     throw new InvalidOperationException("Another desktop is active; refusing to replace it.");
-                // GetCursorPos requires the calling thread's desktop to be the input desktop.
                 WindowNative.OnDesktop(original, () => { WindowNative.Check(WindowNative.GetCursorPos(out savedCursor)); return true; });
                 WindowNative.Check(WindowNative.SwitchDesktop(desktop));
                 WindowNative.SetForegroundWindow(WindowHandle);
+                Presentation = mode;
+                return true;
             }
-            else if (WindowNative.InputDesktopName() == DesktopName)
+            if (WindowNative.InputDesktopName() == DesktopName)
             {
                 input.Release(WindowHandle, DesktopName);
                 WindowNative.Check(WindowNative.SetCursorPos(savedCursor.X, savedCursor.Y));
@@ -176,20 +170,21 @@ internal sealed class DesktopSession : IGameSession, IIsolatedDesktopExtension
     {
         if (disposed) return;
         lifetime.Cancel();
-        try { await windows.DisposeAsync().ConfigureAwait(false); }
-        finally
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
+        async ValueTask Step(Func<ValueTask> action)
         {
-            try { await SetPresentationAsync(PresentationMode.Background).ConfigureAwait(false); }
-            finally
-            {
-                disposed = true;
-                try { await dispatcher.InvokeAsync(() => { capture.Dispose(); return true; }).ConfigureAwait(false); }
-                finally
-                {
-                    try { await dispatcher.DisposeAsync().ConfigureAwait(false); }
-                    finally { process?.Dispose(); WindowNative.CloseDesktop(desktop); WindowNative.CloseDesktop(original); lifetime.Dispose(); }
-                }
-            }
+            try { await action().ConfigureAwait(false); }
+            catch (Exception error) { failure ??= System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error); }
         }
+        await Step(() => windows.DisposeAsync()).ConfigureAwait(false);
+        await Step(() => SetPresentationAsync(PresentationMode.Background)).ConfigureAwait(false);
+        disposed = true;
+        await Step(async () => await dispatcher.InvokeAsync(() => { capture.Dispose(); return true; }).ConfigureAwait(false)).ConfigureAwait(false);
+        await Step(() => dispatcher.DisposeAsync()).ConfigureAwait(false);
+        process?.Dispose();
+        WindowNative.CloseDesktop(desktop);
+        WindowNative.CloseDesktop(original);
+        lifetime.Dispose();
+        failure?.Throw();
     }
 }

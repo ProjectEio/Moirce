@@ -6,12 +6,14 @@ using static Vortice.MediaFoundation.MediaFactory;
 
 namespace Moirce.Windows;
 
-/// <summary>DXVA decoding only; rejects system-memory output instead of silently falling back.</summary>
 public sealed class H264GpuDecoder : IDisposable
 {
     private readonly ID3D11Device device = null!;
     private readonly IMFDXGIDeviceManager manager = null!;
     private readonly IMFTransform transform = null!;
+    private IMFSample? inputSample;
+    private IMFMediaBuffer? inputBuffer;
+    private int inputCapacity;
     private bool started;
     private int width, height;
     private bool disposed;
@@ -66,19 +68,27 @@ public sealed class H264GpuDecoder : IDisposable
     public GameFrame? Decode(VideoPacket packet)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        using var input = MFCreateSample();
-        using var memory = MFCreateMemoryBuffer(packet.Data.Length);
-        memory.Lock(out nint address, out _, out _);
+        if (inputSample == null || inputBuffer == null || packet.Data.Length > inputCapacity)
+        {
+            inputSample?.Dispose();
+            inputBuffer?.Dispose();
+            inputCapacity = Math.Max(packet.Data.Length, 256 * 1024);
+            inputSample = MFCreateSample();
+            inputBuffer = MFCreateMemoryBuffer(inputCapacity);
+            inputSample.AddBuffer(inputBuffer);
+        }
+        inputBuffer.Lock(out nint address, out _, out _);
         try
         {
             unsafe { packet.Data.Span.CopyTo(new Span<byte>((void*)address, packet.Data.Length)); }
         }
-        finally { memory.Unlock(); }
-        memory.CurrentLength = packet.Data.Length;
-        input.AddBuffer(memory); input.SampleTime = packet.Timestamp.Ticks;
-        if (packet.IsKeyFrame) input.Set(SampleAttributeKeys.CleanPoint, 1u).CheckError();
-        if (packet.Discontinuity) input.Set(SampleAttributeKeys.Discontinuity, 1u).CheckError();
-        transform.ProcessInput(0, input, 0);
+        finally { inputBuffer.Unlock(); }
+        inputBuffer.CurrentLength = packet.Data.Length;
+        inputSample.SampleTime = packet.Timestamp.Ticks;
+        _ = inputSample.DeleteAllItems();
+        if (packet.IsKeyFrame) inputSample.Set(SampleAttributeKeys.CleanPoint, 1u).CheckError();
+        if (packet.Discontinuity) inputSample.Set(SampleAttributeKeys.Discontinuity, 1u).CheckError();
+        transform.ProcessInput(0, inputSample, 0);
         while (true)
         {
             var output = new OutputDataBuffer { StreamID = 0 };
@@ -107,7 +117,11 @@ public sealed class H264GpuDecoder : IDisposable
         try { transform?.ProcessMessage(TMessageType.MessageCommandFlush, 0); }
         finally
         {
-            transform?.Dispose(); manager?.Dispose(); device?.Dispose();
+            inputSample?.Dispose();
+            inputBuffer?.Dispose();
+            transform?.Dispose();
+            manager?.Dispose();
+            device?.Dispose();
             if (started) { MFShutdown(); started = false; }
         }
     }

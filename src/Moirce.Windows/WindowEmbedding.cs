@@ -2,7 +2,6 @@ using System.Runtime.InteropServices;
 
 namespace Moirce.Windows;
 
-/// <summary>Reparents an existing same-desktop HWND and restores it on disposal. Does not own the source process.</summary>
 public sealed class WindowEmbedding : IDisposable
 {
     private readonly nint source, parent, owner, style;

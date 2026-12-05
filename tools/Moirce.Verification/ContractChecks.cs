@@ -39,7 +39,7 @@ internal static class ContractChecks
             for (int i = 0; i < 2; i++)
             {
                 await using var stream = await session.StartVideoAsync();
-                await Task.Delay(80); // Fill the bounded channel without reading, then stop.
+                await Task.Delay(80);
                 await stream.StopAsync();
                 Require(stream.Completion.IsCompletedSuccessfully && ((FakeSession)session).Stopped, "Stopping a paused consumer leaked its producer.");
             }
@@ -60,7 +60,7 @@ internal static class ContractChecks
     private sealed class FakeSession : IGameSession
     {
         internal bool Stopped;
-        public SessionCapabilities Capabilities => new(false, false, false, false, false, false, false, "test", []);
+        public SessionCapabilities Capabilities => new(false, false, false, false, false, false, false);
         public PresentationMode Presentation => PresentationMode.Background;
         public async IAsyncEnumerable<VideoPacket> StreamVideoAsync(VideoOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {

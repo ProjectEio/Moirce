@@ -8,7 +8,6 @@ using Vortice.DXGI;
 
 namespace Moirce.Windows;
 
-// A retained WGC frame is the latest image. Snapshots make one GPU copy, never a CPU readback.
 public sealed class WgcCapture : IDisposable
 {
     private readonly object gate = new();
@@ -33,7 +32,7 @@ public sealed class WgcCapture : IDisposable
             token.ThrowIfCancellationRequested();
             try { return new WgcCapture(window); }
             catch (ArgumentException error) when (error.HResult == unchecked((int)0x80070057) && attempt < 10 && WindowNative.IsWindow(window))
-            { await Task.Delay(50, token).ConfigureAwait(false); }
+            { await Task.Delay(15, token).ConfigureAwait(false); }
         }
     }
 
@@ -82,71 +81,71 @@ public sealed class WgcCapture : IDisposable
         {
             var waiter = Volatile.Read(ref ready);
             await waiter.Task.WaitAsync(TimeSpan.FromSeconds(10), token).ConfigureAwait(false);
-            bool retry = false;
             lock (gate)
             {
-                ObjectDisposedException.ThrowIf(disposed, this);
-                token.ThrowIfCancellationRequested();
-                if (outstanding >= 3) throw new InvalidOperationException("Dispose a GPU frame before acquiring another; maximum three outstanding snapshots.");
-                if (latest == null) { retry = true; }
-                else
-                {
-                    using var source = Texture(latest.Surface);
-                    var description = source.Description;
-                    var content = latest.ContentSize;
-                    if (content.Width > 0 && content.Height > 0 && (content.Width != description.Width || content.Height != description.Height))
-                    {
-                        latest.Dispose(); latest = null;
-                        Volatile.Write(ref ready, new(TaskCreationOptions.RunContinuationsAsynchronously));
-                        pool.Recreate(projected, DirectXPixelFormat.B8G8R8A8UIntNormalized, 3, content);
-                        if (attempt >= 5) throw new IOException("Window render size changed continuously during capture.");
-                        retry = true;
-                    }
-                    else
-                    {
-                        var region = ClientRegion();
-                        int width = region.Right - region.Left, height = region.Bottom - region.Top;
-                        if (width <= 0 || height <= 0) throw new IOException("Window client area is empty.");
-                        if (region.Left < 0 || region.Top < 0 || region.Right > description.Width || region.Bottom > description.Height)
-                        {
-                            if (attempt < 5) { retry = true; }
-                            else throw new IOException("Window client bounds changed; acquire a new capture session.");
-                        }
-                        else
-                        {
-                            ID3D11Texture2D? output = null;
-                            while (textures.TryDequeue(out var candidate))
-                            {
-                                var size = candidate.Description;
-                                if (size.Width == width && size.Height == height && size.Format == description.Format) { output = candidate; break; }
-                                candidate.Dispose();
-                            }
-                            if (output == null)
-                            {
-                                description.Width = (uint)width; description.Height = (uint)height;
-                                description.BindFlags = BindFlags.ShaderResource | BindFlags.RenderTarget;
-                                description.MiscFlags = ResourceOptionFlags.None;
-                                description.Usage = ResourceUsage.Default; description.CPUAccessFlags = CpuAccessFlags.None;
-                                output = device.CreateTexture2D(description);
-                            }
-                            try
-                            {
-                                context.CopySubresourceRegion(output, 0, 0, 0, 0, source, 0,
-                                    new Vortice.Mathematics.Box(region.Left, region.Top, 0, region.Right, region.Bottom, 1));
-                                GpuSync.WaitForQuery(context, completed, static () => "WGC GPU snapshot timed out.");
-                                outstanding++;
-                                return new GpuFrame(output, device.NativePointer, latest.SystemRelativeTime, texture =>
-                                {
-                                    lock (gate) { outstanding--; if (disposed) texture.Dispose(); else textures.Enqueue(texture); }
-                                });
-                            }
-                            catch { output.Dispose(); throw; }
-                        }
-                    }
-                }
+                if (TryCaptureLocked(attempt, token, out var frame)) return frame!;
+                Volatile.Write(ref ready, new(TaskCreationOptions.RunContinuationsAsynchronously));
             }
-            if (retry) await Task.Delay(10, token).ConfigureAwait(false);
         }
+    }
+
+    private bool TryCaptureLocked(int attempt, CancellationToken token, out GameFrame? frame)
+    {
+        frame = null;
+        ObjectDisposedException.ThrowIf(disposed, this);
+        token.ThrowIfCancellationRequested();
+        if (outstanding >= 3) throw new InvalidOperationException("Dispose a GPU frame before acquiring another; maximum three outstanding snapshots.");
+        if (latest == null) return false;
+
+        using var source = Texture(latest.Surface);
+        var description = source.Description;
+        var content = latest.ContentSize;
+        if (content.Width > 0 && content.Height > 0 && (content.Width != description.Width || content.Height != description.Height))
+        {
+            latest.Dispose(); latest = null;
+            Volatile.Write(ref ready, new(TaskCreationOptions.RunContinuationsAsynchronously));
+            pool.Recreate(projected, DirectXPixelFormat.B8G8R8A8UIntNormalized, 3, content);
+            if (attempt >= 5) throw new IOException("Window render size changed continuously during capture.");
+            return false;
+        }
+
+        var region = ClientRegion();
+        int width = region.Right - region.Left, height = region.Bottom - region.Top;
+        if (width <= 0 || height <= 0) throw new IOException("Window client area is empty.");
+        if (region.Left < 0 || region.Top < 0 || region.Right > description.Width || region.Bottom > description.Height)
+        {
+            if (attempt >= 5) throw new IOException("Window client bounds changed; acquire a new capture session.");
+            return false;
+        }
+
+        ID3D11Texture2D? output = null;
+        while (textures.TryDequeue(out var candidate))
+        {
+            var size = candidate.Description;
+            if (size.Width == width && size.Height == height && size.Format == description.Format) { output = candidate; break; }
+            candidate.Dispose();
+        }
+        if (output == null)
+        {
+            description.Width = (uint)width; description.Height = (uint)height;
+            description.BindFlags = BindFlags.ShaderResource | BindFlags.RenderTarget;
+            description.MiscFlags = ResourceOptionFlags.None;
+            description.Usage = ResourceUsage.Default; description.CPUAccessFlags = CpuAccessFlags.None;
+            output = device.CreateTexture2D(description);
+        }
+        try
+        {
+            context.CopySubresourceRegion(output, 0, 0, 0, 0, source, 0,
+                new Vortice.Mathematics.Box(region.Left, region.Top, 0, region.Right, region.Bottom, 1));
+            GpuSync.WaitForQuery(context, completed, static () => "WGC GPU snapshot timed out.");
+            outstanding++;
+            frame = new GpuFrame(output, device.NativePointer, latest.SystemRelativeTime, texture =>
+            {
+                lock (gate) { outstanding--; if (disposed) texture.Dispose(); else textures.Enqueue(texture); }
+            });
+            return true;
+        }
+        catch { output.Dispose(); throw; }
     }
 
     private WindowNative.Rect ClientRegion()

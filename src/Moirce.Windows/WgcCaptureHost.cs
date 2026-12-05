@@ -1,6 +1,5 @@
 namespace Moirce.Windows;
 
-/// <summary>One-shot WGC capture, kept warm only while a stream or preview holds a lease.</summary>
 public sealed class WgcCaptureHost : IAsyncDisposable
 {
     private readonly SemaphoreSlim gate = new(1, 1);

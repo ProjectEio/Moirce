@@ -8,7 +8,6 @@ using static Vortice.MediaFoundation.MediaFactory;
 
 namespace Moirce.Windows;
 
-/// <summary>GPU BGRA -> NV12 -> hardware H.264. Only compressed packets are copied to managed memory.</summary>
 public sealed class GpuVideoEncoder : IDisposable
 {
     private bool started;
@@ -24,6 +23,10 @@ public sealed class GpuVideoEncoder : IDisposable
     private readonly IMFMediaEventGenerator events = null!;
     private readonly IMFVideoSampleAllocatorEx allocator = null!;
     private IMFActivate? selectedActivation;
+    private readonly object eventGate = new();
+    private TaskCompletionSource? pendingWait;
+    private Exception? eventError;
+    private Thread? eventThread;
     private bool streamingStarted, drained;
     private readonly VideoOptions options;
     private readonly int width, height;
@@ -70,6 +73,9 @@ public sealed class GpuVideoEncoder : IDisposable
         transform.ProcessMessage(TMessageType.MessageNotifyBeginStreaming, 0);
         transform.ProcessMessage(TMessageType.MessageNotifyStartOfStream, 0);
         streamingStarted = true;
+        eventThread = new Thread(ReadEvents) { IsBackground = true, Name = "Moirce encoder events" };
+        eventThread.SetApartmentState(ApartmentState.MTA);
+        eventThread.Start();
         }
         catch { Dispose(); throw; }
     }
@@ -100,7 +106,6 @@ public sealed class GpuVideoEncoder : IDisposable
                 SetCodecValue(candidate.NativePointer, new("95f31b26-95a4-41aa-9303-246a7fc6eef1"), (uint)options.KeyFrameInterval);
                 using var output = VideoType(VideoFormatGuids.H264, width, height, options.FramesPerSecond);
                 output.Set(MediaTypeAttributeKeys.AvgBitrate, (uint)options.Bitrate).CheckError();
-                // Baseline excludes B pictures without relying on a vendor-specific codec option.
                 output.Set(MediaTypeAttributeKeys.Mpeg2Profile, 66u).CheckError();
                 stage = "output type";
                 candidate.SetOutputType(0, output, 0);
@@ -133,19 +138,48 @@ public sealed class GpuVideoEncoder : IDisposable
         return type;
     }
 
-    private void PollEvents()
+    private Task WaitNextEventLocked()
+    {
+        return (pendingWait ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+    }
+
+    private void ReleaseWaiterLocked()
+    {
+        var wait = pendingWait;
+        pendingWait = null;
+        wait?.TrySetResult();
+    }
+
+    private void ReadEvents()
     {
         while (true)
         {
             IMFMediaEvent notification;
-            try { notification = events.GetEvent(1); }
-            catch (Exception error) when (error.HResult == unchecked((int)0xC00D3E80)) { return; }
+            try { notification = events.GetEvent(0); }
+            catch (Exception error) when (error.HResult == unchecked((int)0xC00D3E85) || Volatile.Read(ref disposed)) { break; }
+            catch (Exception error)
+            {
+                lock (eventGate) { eventError ??= error; ReleaseWaiterLocked(); }
+                break;
+            }
             using (notification)
             {
-                notification.Status.CheckError();
-                if (notification.EventType == MediaEventTypes.TransformNeedInput) inputTickets++;
-                else if (notification.EventType == MediaEventTypes.TransformHaveOutput) outputTickets++;
-                else if (notification.EventType == MediaEventTypes.TransformDrainComplete) drained = true;
+                try
+                {
+                    notification.Status.CheckError();
+                    lock (eventGate)
+                    {
+                        if (notification.EventType == MediaEventTypes.TransformNeedInput) inputTickets++;
+                        else if (notification.EventType == MediaEventTypes.TransformHaveOutput) outputTickets++;
+                        else if (notification.EventType == MediaEventTypes.TransformDrainComplete) drained = true;
+                        ReleaseWaiterLocked();
+                    }
+                }
+                catch (Exception error)
+                {
+                    lock (eventGate) { eventError ??= error; ReleaseWaiterLocked(); }
+                    break;
+                }
             }
         }
     }
@@ -156,7 +190,6 @@ public sealed class GpuVideoEncoder : IDisposable
             throw new IOException("Video size or GPU changed. Restart the video stream to renegotiate its format.");
         Marshal.AddRef(frame.Texture);
         using var source = new ID3D11Texture2D(frame.Texture);
-        // MF recycles these surfaces only after all encoder references have been released.
         using var sample = allocator.AllocateSample();
         using var buffer = sample.GetBufferByIndex(0);
         using var dxgiBuffer = buffer.QueryInterface<IMFDXGIBuffer>();
@@ -169,13 +202,13 @@ public sealed class GpuVideoEncoder : IDisposable
             new VideoProcessorOutputViewDescription { ViewDimension = VideoProcessorOutputViewDimension.Texture2D });
         videoContext.VideoProcessorBlt(processor, targetView, 0,
             [new VideoProcessorStream { Enable = true, InputSurface = sourceView }]).CheckError();
-        // Ensure the caller can recycle its frame once Submit returns.
         GpuSync.WaitForQuery(context, finished,
             () => $"GPU color conversion timed out. Device: {device.DeviceRemovedReason}; query: {context.GetData(finished, 0, 0, AsyncGetDataFlags.None)}");
         sample.SampleTime = frames * TimeSpan.TicksPerSecond / options.FramesPerSecond;
         sample.SampleDuration = TimeSpan.TicksPerSecond / options.FramesPerSecond;
         transform.ProcessInput(0, sample, 0);
-        frames++; inputTickets--;
+        frames++;
+        lock (eventGate) inputTickets--;
     }
 
     private VideoPacket ReadOutput()
@@ -191,7 +224,7 @@ public sealed class GpuVideoEncoder : IDisposable
         try
         {
             transform.ProcessOutput(ProcessOutputFlags.None, 1, ref data, out _).CheckError();
-            outputTickets--;
+            lock (eventGate) outputTickets--;
             outputs++;
             using var buffer = data.Sample.ConvertToContiguousBuffer();
             buffer.Lock(out nint bytes, out _, out int count);
@@ -214,20 +247,49 @@ public sealed class GpuVideoEncoder : IDisposable
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            encoder.PollEvents();
-            if (encoder.outputTickets > 0)
+            Task? wait = null;
+            bool hasOutput = false, submitNow = false;
+            double delaySec = 0;
+            lock (encoder.eventGate)
             {
-                yield return encoder.ReadOutput(); lastProgress = Environment.TickCount64;
+                if (encoder.eventError != null)
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(encoder.eventError);
+                if (encoder.outputTickets > 0) hasOutput = true;
+                else if (encoder.inputTickets > 0 && encoder.frames - encoder.outputs < 8)
+                {
+                    delaySec = (double)encoder.frames / options.FramesPerSecond - clock.Elapsed.TotalSeconds;
+                    if (delaySec <= 0) submitNow = true;
+                    else wait = encoder.WaitNextEventLocked();
+                }
+                else wait = encoder.WaitNextEventLocked();
             }
-            else if (encoder.inputTickets > 0 && encoder.frames - encoder.outputs < 8 && clock.Elapsed.TotalSeconds >= (double)encoder.frames / options.FramesPerSecond)
+            if (hasOutput)
+            {
+                yield return encoder.ReadOutput();
+                lastProgress = Environment.TickCount64;
+                continue;
+            }
+            if (submitNow)
             {
                 if (firstPending) { encoder.Submit(first); first.Dispose(); firstPending = false; }
                 else { using var frame = await capture(cancellationToken).ConfigureAwait(false); encoder.Submit(frame); }
+                continue;
+            }
+            int timeoutMs = Math.Max(1, (int)(5000 - (Environment.TickCount64 - lastProgress)));
+            if (delaySec > 0)
+            {
+                using var pace = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                pace.CancelAfter(TimeSpan.FromSeconds(Math.Min(delaySec, timeoutMs / 1000.0)));
+                try { await wait!.WaitAsync(pace.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    if (Environment.TickCount64 - lastProgress > 5000) throw new TimeoutException("Hardware encoder stopped producing events.");
+                }
             }
             else
             {
-                if (Environment.TickCount64 - lastProgress > 5000) throw new TimeoutException("Hardware encoder stopped producing events.");
-                await Task.Delay(2, cancellationToken).ConfigureAwait(false);
+                try { await wait!.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs), cancellationToken).ConfigureAwait(false); }
+                catch (TimeoutException) { throw new TimeoutException("Hardware encoder stopped producing events."); }
             }
         }
     }
@@ -250,38 +312,51 @@ public sealed class GpuVideoEncoder : IDisposable
 
     public void Dispose()
     {
-        if (disposed) return; disposed = true;
+        if (disposed) return; Volatile.Write(ref disposed, true);
         try
         {
-            if (transform != null)
+            if (transform == null) return;
+            try
             {
-                try
+                if (streamingStarted)
                 {
-                    if (streamingStarted)
+                    transform.ProcessMessage(TMessageType.MessageNotifyEndOfStream, 0);
+                    transform.ProcessMessage(TMessageType.MessageCommandDrain, 0);
+                    using var drainTimeout = new CancellationTokenSource(3000);
+                    while (true)
                     {
-                        transform.ProcessMessage(TMessageType.MessageNotifyEndOfStream, 0);
-                        transform.ProcessMessage(TMessageType.MessageCommandDrain, 0);
-                        long deadline = Environment.TickCount64 + 3000;
-                        while (!drained || outputTickets > 0)
+                        Task? wait = null;
+                        int pendingOutputs;
+                        lock (eventGate)
                         {
-                            PollEvents();
-                            if (outputTickets > 0) _ = ReadOutput();
-                            else if (!drained)
-                            {
-                                if (Environment.TickCount64 >= deadline) throw new TimeoutException("Hardware encoder did not finish draining during stop.");
-                                Thread.Sleep(1);
-                            }
+                            if (eventError != null) break;
+                            pendingOutputs = outputTickets;
+                            if (pendingOutputs == 0 && drained) break;
+                            if (pendingOutputs == 0) wait = WaitNextEventLocked();
                         }
-                        transform.ProcessMessage(TMessageType.MessageNotifyEndStreaming, 0);
+                        if (pendingOutputs > 0) { _ = ReadOutput(); continue; }
+                        try { wait!.WaitAsync(drainTimeout.Token).GetAwaiter().GetResult(); }
+                        catch (OperationCanceledException) { throw new TimeoutException("Hardware encoder did not finish draining during stop."); }
                     }
+                    transform.ProcessMessage(TMessageType.MessageNotifyEndStreaming, 0);
                 }
-                finally { selectedActivation?.ShutdownObject(); }
             }
+            finally { selectedActivation?.ShutdownObject(); eventThread?.Join(); }
         }
         finally
         {
-            events?.Dispose(); transform?.Dispose(); selectedActivation?.Dispose(); allocator?.Dispose(); manager?.Dispose();
-            finished?.Dispose(); processor?.Dispose(); enumerator?.Dispose(); videoContext?.Dispose(); videoDevice?.Dispose(); context?.Dispose(); device?.Dispose();
+            events?.Dispose();
+            transform?.Dispose();
+            selectedActivation?.Dispose();
+            allocator?.Dispose();
+            manager?.Dispose();
+            finished?.Dispose();
+            processor?.Dispose();
+            enumerator?.Dispose();
+            videoContext?.Dispose();
+            videoDevice?.Dispose();
+            context?.Dispose();
+            device?.Dispose();
             if (started) { MFShutdown(); started = false; }
         }
     }

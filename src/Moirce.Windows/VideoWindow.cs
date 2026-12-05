@@ -45,8 +45,11 @@ public sealed class VideoWindow : IVideoWindow
         Task render = Task.CompletedTask;
         try
         {
-            desktop = WindowNative.Check(WindowNative.OpenDesktop(desktopName, 0, false, WindowNative.DesktopAccess));
-            WindowNative.Check(WindowNative.SetThreadDesktop(desktop));
+            if (WindowNative.ObjectName(WindowNative.GetThreadDesktop(WindowNative.GetCurrentThreadId())) != desktopName)
+            {
+                desktop = WindowNative.Check(WindowNative.OpenDesktop(desktopName, 0, false, WindowNative.DesktopAccess));
+                WindowNative.Check(WindowNative.SetThreadDesktop(desktop));
+            }
             nint dpiSource = options.ParentWindow != 0 ? options.ParentWindow : options.Mode == VideoWindowMode.EmbedNativeWindow ? nativeWindow : 0;
             if (dpiSource != 0) WindowNative.SetThreadDpiAwarenessContext(WindowNative.GetWindowDpiAwarenessContext(dpiSource));
             using var window = new PreviewForm { Text = options.Title, ClientSize = new(options.Width, options.Height),
@@ -71,11 +74,10 @@ public sealed class VideoWindow : IVideoWindow
                     stop.Cancel();
                     if (!render.IsCompleted)
                     {
-                        // Keep the HWND alive until the renderer releases its swap chain.
                         args.Cancel = true;
                         if (waitingForRenderer) return;
                         waitingForRenderer = true;
-                        try { await render; } catch { /* Run observes and publishes the render failure. */ }
+                        try { await render; } catch { }
                         window.Close();
                         return;
                     }
@@ -89,28 +91,25 @@ public sealed class VideoWindow : IVideoWindow
                 window.Shown += (_, _) =>
                 {
                     if (stop.IsCancellationRequested) { window.Close(); return; }
-                    if (Mode == VideoWindowMode.GpuPreview)
+                    if (Mode != VideoWindowMode.GpuPreview) { ready.TrySetResult(); return; }
+                    render = Task.Run(async () =>
                     {
-                        render = Task.Run(async () =>
+                        GpuPresenter? presenter = null;
+                        try
                         {
-                            GpuPresenter? presenter = null;
-                            try
+                            await foreach (var frame in frames(stop.Token).WithCancellation(stop.Token).ConfigureAwait(false))
                             {
-                                await foreach (var frame in frames(stop.Token).WithCancellation(stop.Token).ConfigureAwait(false))
-                                {
-                                    using (frame) { presenter ??= new(Handle, frame); presenter.Present(frame); }
-                                    ready.TrySetResult();
-                                }
+                                using (frame) { presenter ??= new(Handle, frame); presenter.Present(frame); }
+                                ready.TrySetResult();
                             }
-                            catch (Exception) when (stop.IsCancellationRequested) { }
-                            finally
-                            {
-                                presenter?.Dispose();
-                                try { if (!window.IsDisposed) window.BeginInvoke(new Action(window.Close)); } catch (InvalidOperationException) { }
-                            }
-                        });
-                    }
-                    else ready.TrySetResult();
+                        }
+                        catch (Exception) when (stop.IsCancellationRequested) { }
+                        finally
+                        {
+                            presenter?.Dispose();
+                            try { if (!window.IsDisposed) window.BeginInvoke(new Action(window.Close)); } catch (InvalidOperationException) { }
+                        }
+                    });
                 };
                 Application.Run(window);
             }
@@ -126,7 +125,6 @@ public sealed class VideoWindow : IVideoWindow
         if (Completion.IsCompleted || form == null || form.IsDisposed) throw new ObjectDisposedException(nameof(VideoWindow));
         var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         form.BeginInvoke(new Action(() => { try { form.ClientSize = new(width, height); result.TrySetResult(); } catch (Exception e) { result.TrySetException(e); } }));
-        // Closing the HWND can discard an already queued UI callback.
         if (await Task.WhenAny(result.Task, Completion).WaitAsync(cancellationToken).ConfigureAwait(false) == Completion)
         {
             await Completion.ConfigureAwait(false);
@@ -141,7 +139,6 @@ public sealed class VideoWindow : IVideoWindow
         try { await Completion.ConfigureAwait(false); }
         finally
         {
-            // CloseDesktop fails while its associated UI thread still exists.
             thread.Join();
             if (desktop != 0) WindowNative.CloseDesktop(desktop);
             stop.Dispose();

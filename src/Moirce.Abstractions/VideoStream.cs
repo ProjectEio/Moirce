@@ -2,7 +2,6 @@ using System.Threading.Channels;
 
 namespace Moirce;
 
-/// <summary>Explicit start/stop ownership around the lazy encoded-packet API.</summary>
 public sealed class VideoStream : IVideoStream
 {
     private readonly CancellationTokenSource stop;
@@ -25,7 +24,7 @@ public sealed class VideoStream : IVideoStream
                     ready.TrySetResult();
                 }
             }
-            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested || lifetime.IsCancellationRequested || token.IsCancellationRequested) { }
             catch (Exception error) { ready.TrySetException(error); packets.Writer.TryComplete(error); throw; }
             finally { ready.TrySetCanceled(); packets.Writer.TryComplete(); }
         });

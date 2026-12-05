@@ -6,7 +6,8 @@ namespace Moirce.Android;
 
 public sealed record AndroidLaunchOptions(string? Serial = null, string? PackageName = null,
     string? Activity = null, string? ApkPath = null);
-public sealed record AndroidDeviceStatus(bool VideoRunning, int VideoStarts, long EncodedFrames, int Width, int Height);
+public sealed record AndroidDeviceStatus(bool VideoRunning, int VideoStarts, long EncodedFrames, int Width, int Height,
+    string Transport = "adb", string Encoder = "");
 
 public interface IAndroidDeviceExtension
 {
@@ -49,11 +50,7 @@ internal sealed class AndroidSession(AdbClient adb, string serial, AndroidLaunch
     public string Serial => serial;
     public AdbClient Adb => adb;
     public PresentationMode Presentation { get; private set; } = PresentationMode.Foreground;
-    public SessionCapabilities Capabilities { get; } = new(false, false, true, true, true, true, true,
-        "Foreground brings the Android activity forward; Background sends HOME. Neither mode changes the PC desktop.",
-        ["Uses the bundled Moirce device service and length-framed MediaCodec output; restart video after rotation.",
-         "Single touch contact; text is limited to Android's virtual key character map.",
-         "Android may pause a game after HOME; capture follows the device display, not a hidden activity."]);
+    public SessionCapabilities Capabilities { get; } = new(false, false, true, true, true, true, true);
     internal async Task StartAsync(CancellationToken token)
     {
         device = await DeviceClient.ConnectAsync(adb, serial, token).ConfigureAwait(false);
@@ -120,22 +117,30 @@ internal sealed class AndroidSession(AdbClient adb, string serial, AndroidLaunch
         await inputGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (input is KeyInput key)
+            byte[]? secret = device.UdpSecret;
+            switch (input)
             {
-                foreach (int action in key.Phase == KeyPhase.Press ? new[] { 0, 1 } : new[] { key.Phase == KeyPhase.Down ? 0 : 1 })
-                    await device.CommandAsync(new { command = "key", key = AndroidKey(key.Key), action }, cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                object command = input switch
+                case KeyInput key:
                 {
-                    PointerInput p when p.PointerId == 0 && p.Button is PointerButton.Left or PointerButton.None =>
-                        new { command = "pointer", action = p.Phase switch { PointerPhase.Down => 0, PointerPhase.Up => 1, PointerPhase.Move => 2, _ => 3 }, x = p.X, y = p.Y },
-                    TextInput t => new { command = "text", text = t.Text },
-                    ScrollInput s => new { command = "scroll", x = s.X, y = s.Y, dx = s.DeltaX / 120d, dy = s.DeltaY / 120d },
-                    _ => throw new CapabilityUnavailableException("The Android device service currently supports one touch contact and the primary mouse button.")
-                };
-                await device.CommandAsync(command, cancellationToken).ConfigureAwait(false);
+                    int code = AndroidKey(key.Key);
+                    foreach (byte action in key.Phase == KeyPhase.Press ? new byte[] { 0, 1 } : new[] { (byte)(key.Phase == KeyPhase.Down ? 0 : 1) })
+                        await device.SendInputPacketAsync(DeviceProtocol.BuildKey(secret, code, action), cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+                case PointerInput p when p.PointerId is >= 0 and <= 9 && (p.Kind == PointerKind.Touch || p.Button is PointerButton.Left or PointerButton.None):
+                {
+                    byte action = p.Phase switch { PointerPhase.Down => 0, PointerPhase.Up => 1, PointerPhase.Move => 2, _ => 3 };
+                    await device.SendInputPacketAsync(DeviceProtocol.BuildPointer(secret, action, (byte)p.PointerId, p.X, p.Y), cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+                case TextInput t:
+                    await device.SendInputPacketAsync(DeviceProtocol.BuildText(secret, t.Text), cancellationToken).ConfigureAwait(false);
+                    return;
+                case ScrollInput s:
+                    await device.SendInputPacketAsync(DeviceProtocol.BuildScroll(secret, s.X, s.Y, s.DeltaX / 120f, s.DeltaY / 120f), cancellationToken).ConfigureAwait(false);
+                    return;
+                default:
+                    throw new CapabilityUnavailableException("The Android device service supports touch contacts (0..9) and primary mouse input.");
             }
         }
         finally { inputGate.Release(); }
@@ -191,15 +196,18 @@ internal sealed class AndroidSession(AdbClient adb, string serial, AndroidLaunch
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         var result = await device.CommandAsync(new { command = "status" }, cancellationToken).ConfigureAwait(false);
+        string encoder = result.TryGetProperty("encoder", out var enc) ? enc.GetString() ?? "" : "";
+        string transport = result.GetProperty("videoRunning").GetBoolean() && result.TryGetProperty("transport", out var tr)
+            ? tr.GetString() ?? device.TransportName
+            : device.TransportName;
         return new(result.GetProperty("videoRunning").GetBoolean(), result.GetProperty("videoStarts").GetInt32(),
-            result.GetProperty("encodedFrames").GetInt64(), result.GetProperty("width").GetInt32(), result.GetProperty("height").GetInt32());
+            result.GetProperty("encodedFrames").GetInt64(), result.GetProperty("width").GetInt32(), result.GetProperty("height").GetInt32(),
+            transport, encoder);
     }
-    public async Task<TimeSpan> PingAsync(CancellationToken cancellationToken = default)
+    public Task<TimeSpan> PingAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        await device.CommandAsync(new { command = "ping" }, cancellationToken).ConfigureAwait(false);
-        return clock.Elapsed;
+        return device.PingAsync(cancellationToken);
     }
     public TExtension? GetExtension<TExtension>() where TExtension : class => this as TExtension;
     public ValueTask<IVideoStream> StartVideoAsync(VideoOptions? options = null, CancellationToken cancellationToken = default) =>

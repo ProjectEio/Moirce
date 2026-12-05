@@ -1,6 +1,5 @@
 namespace Moirce.Windows;
 
-/// <summary>Session lifetime also owns its display windows, including native restoration.</summary>
 public sealed class VideoWindowSet : IAsyncDisposable
 {
     private readonly object gate = new();
@@ -19,11 +18,11 @@ public sealed class VideoWindowSet : IAsyncDisposable
     private async Task ReleaseClosedAsync(IVideoWindow window)
     {
         try { await window.Completion.ConfigureAwait(false); }
-        catch { /* The owner can observe the rendering error through Completion. */ }
+        catch { }
         finally
         {
             try { await window.DisposeAsync().ConfigureAwait(false); }
-            catch { /* Completion retains the original failure. */ }
+            catch { }
             lock (gate) windows.Remove(window);
         }
     }

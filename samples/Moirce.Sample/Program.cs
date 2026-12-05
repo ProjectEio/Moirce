@@ -11,7 +11,6 @@ if (args is ["windows"])
     return;
 }
 
-// Optional prefix: preview (GPU display) or embed (native HWND). Close the window or press Ctrl+C to stop.
 VideoWindowMode? displayMode = args.FirstOrDefault() switch
 {
     "preview" => VideoWindowMode.GpuPreview,
@@ -34,18 +33,16 @@ try
         [] or ["web"] => await new WebViewBackend().LaunchAsync(new(Html: "<body style='background:#163040;color:white'><h1>Moirce</h1><input placeholder='Game input'></body>"), stop.Token),
         _ => throw new ArgumentException("Usage: windows | [preview|embed] web [URL] | desktop EXE [ARGS...] | window HWND | android [SERIAL [PACKAGE]]")
     };
-    Console.WriteLine(session.Capabilities.PresentationSemantics);
+    Console.WriteLine(session.Capabilities);
     using (GameFrame frame = await session.CaptureFrameAsync(stop.Token))
     {
         Console.WriteLine($"One GPU frame: {frame.Width}x{frame.Height}, {frame.Format}, subresource {frame.SubresourceIndex}");
-        // Borrow frame.Texture/Device for GPU work. Wait for that work to finish before disposing frame.
     }
 
     await using IVideoWindow? display = displayMode is { } mode
         ? await session.CreateVideoWindowAsync(new(Mode: mode, Title: "Moirce sample"), stop.Token)
         : null;
 
-    // The encoded stream is independent of the display. Start and stop it twice.
     for (int round = 1; round <= 2; round++)
     {
         await using var video = await session.StartVideoAsync(cancellationToken: stop.Token);
