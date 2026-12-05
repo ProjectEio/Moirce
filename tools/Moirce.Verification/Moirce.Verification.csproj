@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Moirce.Desktop/Moirce.Desktop.csproj" />
+    <ProjectReference Include="../../src/Moirce.Android/Moirce.Android.csproj" />
+    <ProjectReference Include="../../src/Moirce.WebView/Moirce.WebView.csproj" />
+  </ItemGroup>
+</Project>

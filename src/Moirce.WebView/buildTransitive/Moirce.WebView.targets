@@ -1,0 +1,6 @@
+<Project>
+  <!-- WebView2 adds its WPF assembly even in WinForms-only applications. -->
+  <Target Name="MoirceRemoveUnusedWebViewWpfReference" BeforeTargets="ResolveAssemblyReferences" Condition="'$(UseWPF)' != 'true'">
+    <ItemGroup><Reference Remove="@(Reference)" Condition="'%(Reference.Filename)' == 'Microsoft.Web.WebView2.Wpf'" /></ItemGroup>
+  </Target>
+</Project>

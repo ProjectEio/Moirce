@@ -1,0 +1,3 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><Description>Common session, GPU frame, video and input contracts for Moirce backends.</Description></PropertyGroup>
+</Project>

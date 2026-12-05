@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><UseWindowsForms>true</UseWindowsForms><Description>Shared Windows desktop and GPU media infrastructure.</Description></PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Moirce.Verification" />
+    <ProjectReference Include="../Moirce.Abstractions/Moirce.Abstractions.csproj" />
+    <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
+    <PackageReference Include="Vortice.MediaFoundation" Version="3.8.3" />
+  </ItemGroup>
+</Project>

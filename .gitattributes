@@ -1,0 +1,7 @@
+* text=auto
+# The prebuilt device service validates the exact Java source bytes.
+*.java text eol=lf
+*.sha256 text eol=lf
+*.jar binary
+*.dll binary
+*.exe binary

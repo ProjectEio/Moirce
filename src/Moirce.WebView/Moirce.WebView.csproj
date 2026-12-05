@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><UseWindowsForms>true</UseWindowsForms><Description>WebView2 game backend with isolated profiles and GPU capture.</Description></PropertyGroup>
+  <ItemGroup>
+    <None Include="buildTransitive/Moirce.WebView.targets" Pack="true" PackagePath="buildTransitive/" />
+    <ProjectReference Include="../Moirce.Windows/Moirce.Windows.csproj" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3719.77" />
+  </ItemGroup>
+</Project>

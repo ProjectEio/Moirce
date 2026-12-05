@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><Description>Android game backend with bundled ADB, device management and video transport.</Description></PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Moirce.Verification" />
+    <EmbeddedResource Include="../../device/Moirce.Device/moirce-device.jar" LogicalName="Moirce.Android.device.jar" />
+    <None Include="../../vendor/adb/NOTICE.txt" Pack="true" PackagePath="third-party/adb/" />
+    <None Include="../../vendor/adb/source.properties" Pack="true" PackagePath="third-party/adb/" />
+    <ProjectReference Include="../Moirce.Windows/Moirce.Windows.csproj" />
+    <EmbeddedResource Include="../../vendor/adb/*" Link="adb/%(Filename)%(Extension)" LogicalName="Moirce.Android.adb.%(Filename)%(Extension)" />
+  </ItemGroup>
+  <Target Name="ValidateMoirceDeviceService" BeforeTargets="BeforeBuild">
+    <GetFileHash Files="../../device/Moirce.Device/src/io/moirce/DeviceService.java" Algorithm="SHA256"><Output TaskParameter="Items" ItemName="DeviceSourceHash" /></GetFileHash>
+    <GetFileHash Files="../../device/Moirce.Device/moirce-device.jar" Algorithm="SHA256"><Output TaskParameter="Items" ItemName="DeviceBinaryHash" /></GetFileHash>
+    <ReadLinesFromFile File="../../device/Moirce.Device/source.sha256"><Output TaskParameter="Lines" ItemName="ExpectedDeviceSource" /></ReadLinesFromFile>
+    <ReadLinesFromFile File="../../device/Moirce.Device/device.sha256"><Output TaskParameter="Lines" ItemName="ExpectedDeviceBinary" /></ReadLinesFromFile>
+    <Error Condition="'@(DeviceSourceHash->'%(FileHash)')' != '@(ExpectedDeviceSource)' Or '@(DeviceBinaryHash->'%(FileHash)')' != '@(ExpectedDeviceBinary)'"
+           Text="Android device service source/binary mismatch. Run device/Moirce.Device/build.ps1 with JAVA_HOME and ANDROID_SDK_ROOT." />
+  </Target>
+</Project>

@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><Description>Isolated Windows desktop game backend with GPU capture.</Description></PropertyGroup>
+  <ItemGroup><ProjectReference Include="../Moirce.Windows/Moirce.Windows.csproj" /></ItemGroup>
+</Project>

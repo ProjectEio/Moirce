@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><IsPackable>false</IsPackable><UseWindowsForms>true</UseWindowsForms></PropertyGroup>
+  <ItemGroup Condition="'$(UseMoircePackages)' != 'true'">
+    <ProjectReference Include="../../src/Moirce.Desktop/Moirce.Desktop.csproj" />
+    <ProjectReference Include="../../src/Moirce.Android/Moirce.Android.csproj" />
+    <ProjectReference Include="../../src/Moirce.WebView/Moirce.WebView.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(UseMoircePackages)' == 'true'">
+    <PackageReference Include="Moirce.Desktop" Version="0.2.0" />
+    <PackageReference Include="Moirce.Android" Version="0.2.0" />
+    <PackageReference Include="Moirce.WebView" Version="0.2.0" />
+  </ItemGroup>
+</Project>
