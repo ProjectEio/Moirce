@@ -1,19 +1,8 @@
 # Moirce
 
-D3D11 GPU 帧采集、硬件 H.264 编解码与后台输入控制 SDK，支持隔离桌面、普通窗口 / 模拟器、Android 与 WebView2。
+通用游戏Agent操作底层引擎。
 
-## 包与环境
-
-| 包 | 用途 |
-| --- | --- |
-| `Moirce.Desktop` | `DesktopBackend`（隔离桌面 + DWM）、`WindowBackend`（普通窗口 + WGC） |
-| `Moirce.Android` | `AndroidBackend`（内嵌 ADB `37.0.3`、多通道传输与 DXVA 解码） |
-| `Moirce.WebView` | `WebViewBackend`（WebView2 + WGC + CDP） |
-| `Moirce.Abstractions` | 契约定义（`IGameBackend<T>`、`IGameSession`、`GameFrame`、`GameInput`） |
-| `Moirce.Windows` | D3D11 / WGC / DWM / Media Foundation 公共实现 |
-
-- 要求：Windows x64、.NET 9、Windows SDK `19041+`、支持 D3D11 的硬件 H.264 编解码、WebView2 Runtime。缺失 GPU 能力直接抛 `CapabilityUnavailableException`。
-
+## 环境
 ```xml
 <PropertyGroup>
   <TargetFramework>net9.0-windows10.0.19041.0</TargetFramework>
@@ -157,27 +146,3 @@ string title = await ext.ExecuteScriptAsync("document.title");
 ```
 
 ---
-
-## 构建与验证
-
-```powershell
-# 编译与打包
-dotnet build Moirce.sln -c Release
-dotnet pack Moirce.sln -c Release --no-build -o artifacts/packages
-
-# 集成验证
-dotnet run --project tools/Moirce.Verification -c Release --no-build -- --verify-core
-dotnet run --project tools/Moirce.Verification -c Release --no-build -- --verify
-dotnet run --project tools/Moirce.Verification -c Release --no-build -- --verify-input
-dotnet run --project tools/Moirce.Verification -c Release --no-build -- --verify-web
-dotnet run --project tools/Moirce.Verification -c Release --no-build -- --verify-display
-dotnet run --project tools/Moirce.Verification -c Release --no-build -- --verify-window
-dotnet run --project tools/Moirce.Verification -c Release --no-build -- --verify-android
-dotnet run --project tools/Moirce.Verification -c Release --no-build -- --verify-android-display
-```
-
-修改 [`DeviceService.java`](device/Moirce.Device/src/io/moirce/DeviceService.java) 后需重建 DEX JAR 与校验文件：
-
-```powershell
-.\device\Moirce.Device\build.ps1 -JavaHome "<JDK路径>" -AndroidSdk "<Android SDK路径>"
-```
