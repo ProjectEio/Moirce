@@ -27,7 +27,9 @@ public sealed class VideoWindow : IVideoWindow
             : WindowNative.InputDesktopName();
         stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         thread = new Thread(Run) { IsBackground = true, Name = "Moirce video window" };
-        thread.SetApartmentState(ApartmentState.STA); thread.Start();
+        // The viewer may have to bind the thread to the input desktop before it creates its form.
+        // STA initialization can create an OLE window first and make SetThreadDesktop fail with ERROR_BUSY.
+        thread.SetApartmentState(ApartmentState.MTA); thread.Start();
     }
     public static async ValueTask<IVideoWindow> CreateAsync(Func<CancellationToken, IAsyncEnumerable<GameFrame>> frames,
         VideoWindowOptions options, nint nativeWindow = 0, CancellationToken lifetime = default, CancellationToken cancellationToken = default, Action? onNativeRestored = null)

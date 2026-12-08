@@ -51,6 +51,8 @@ public static class WindowNative
     [DllImport("user32")] public static extern nint GetThreadDesktop(uint tid);
     [DllImport("kernel32")] public static extern uint GetCurrentThreadId();
     [DllImport("user32")] public static extern nint GetProcessWindowStation();
+    [DllImport("user32", CharSet = CharSet.Unicode, SetLastError = true)] public static extern nint OpenWindowStation(string name, bool inherit, uint access);
+    [DllImport("user32", SetLastError = true)] public static extern bool CloseWindowStation(nint station);
     [DllImport("user32", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool GetUserObjectInformation(nint handle, int index, StringBuilder text, uint size, out uint needed);
     [DllImport("user32", SetLastError = true)] public static extern bool EnumDesktopWindows(nint desktop, EnumWindow callback, nint data);
     [DllImport("user32")] public static extern bool IsWindowVisible(nint window);
@@ -60,6 +62,8 @@ public static class WindowNative
     [DllImport("user32", SetLastError = true)] public static extern bool ClientToScreen(nint window, ref Point point);
     [DllImport("user32", SetLastError = true)] public static extern bool GetCursorPos(out Point point);
     [DllImport("user32", SetLastError = true)] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32", SetLastError = true)] public static extern bool GetClipCursor(out Rect rect);
+    [DllImport("user32", SetLastError = true)] public static extern bool ClipCursor(nint rect);
     [DllImport("user32")] public static extern nint GetForegroundWindow();
     [DllImport("user32")] public static extern bool SetForegroundWindow(nint window);
     [DllImport("user32")] public static extern uint GetWindowThreadProcessId(nint window, out uint pid);
@@ -106,19 +110,24 @@ public static class WindowNative
     {
         nint existing = find();
         if (existing != 0) return existing;
+        if (desktopName != null && ObjectName(GetThreadDesktop(GetCurrentThreadId())) != desktopName)
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(15));
+            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
+            {
+                nint found = find();
+                if (found != 0) return found;
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+        }
         var tcs = new TaskCompletionSource<nint>(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
         {
-            nint desktop = 0, hook = 0;
+            nint hook = 0;
             uint tid = GetCurrentThreadId();
             CancellationTokenRegistration cancel = default;
             try
             {
-                if (desktopName != null && ObjectName(GetThreadDesktop(tid)) != desktopName)
-                {
-                    desktop = Check(OpenDesktop(desktopName, 0, false, DesktopAccess));
-                    Check(SetThreadDesktop(desktop));
-                }
                 _ = PeekMessage(out _, 0, 0, 0, 0);
                 cancel = cancellationToken.Register(() => PostThreadMessage(tid, 0x0012, 0, 0));
                 if (cancellationToken.IsCancellationRequested) { tcs.TrySetCanceled(cancellationToken); return; }
@@ -140,10 +149,10 @@ public static class WindowNative
             {
                 cancel.Dispose();
                 if (hook != 0) UnhookWinEvent(hook);
-                if (desktop != 0) CloseDesktop(desktop);
             }
         }) { IsBackground = true, Name = "Moirce window wait" };
-        thread.SetApartmentState(ApartmentState.STA);
+        // The out-of-context WinEvent hook needs a message loop, not a single-threaded apartment.
+        thread.SetApartmentState(ApartmentState.MTA);
         thread.Start();
         try { return await tcs.Task.WaitAsync(cancellationToken).ConfigureAwait(false); }
         finally { thread.Join(); }

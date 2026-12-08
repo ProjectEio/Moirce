@@ -16,11 +16,13 @@ internal static class Program
         if (args is ["--guard", var original, var owned, var parent, var seconds, var signal])
             return DesktopChecks.Guard(original, owned, int.Parse(parent), int.Parse(seconds), signal);
         if (args is ["--verify-input"]) return DesktopChecks.RunAsync(false, 0).GetAwaiter().GetResult();
+        if (args is ["--verify-mouse"]) return DesktopChecks.MouseIsolationAsync().GetAwaiter().GetResult();
         if (args is ["--verify-switch"]) return DesktopChecks.RunAsync(true, 0).GetAwaiter().GetResult();
         if (args is ["--demo", var duration]) return DesktopChecks.RunAsync(true, int.Parse(duration)).GetAwaiter().GetResult();
         if (args is ["--verify"]) return BackendSmoke.RunAsync().GetAwaiter().GetResult();
         if (args is ["--verify-android"]) return BackendSmoke.AndroidAsync().GetAwaiter().GetResult();
         if (args is ["--verify-web"]) return BackendSmoke.WebAsync().GetAwaiter().GetResult();
+        if (args is ["--launcher", var childDirectory]) return DesktopChecks.LaunchChildWorker(Path.GetFullPath(childDirectory));
         if (args is not ["--worker", var directory]) return 2;
         try
         {

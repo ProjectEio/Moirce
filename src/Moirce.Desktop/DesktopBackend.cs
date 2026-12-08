@@ -4,7 +4,7 @@ using Moirce.Windows;
 namespace Moirce.Desktop;
 
 public sealed record DesktopLaunchOptions(string ExecutablePath, IReadOnlyList<string>? Arguments = null,
-    string? WorkingDirectory = null, TimeSpan? WindowTimeout = null);
+    string? WorkingDirectory = null, TimeSpan? WindowTimeout = null, bool CaptureRenderedClient = false);
 
 public interface IIsolatedDesktopExtension
 {
@@ -33,6 +33,7 @@ internal sealed class DesktopSession : IGameSession, IIsolatedDesktopExtension
     private readonly nint desktop, original;
     private readonly DesktopDispatcher dispatcher;
     private readonly DwmCapture capture = new();
+    private RenderedWindowCapture? rendered;
     private readonly WindowInput input = new();
     private readonly CancellationTokenSource lifetime = new();
     private readonly VideoWindowSet windows = new();
@@ -65,10 +66,19 @@ internal sealed class DesktopSession : IGameSession, IIsolatedDesktopExtension
     }
     internal async ValueTask StartAsync(DesktopLaunchOptions options, CancellationToken token)
     {
-        process = new OwnedProcess(Path.GetFullPath(options.ExecutablePath), options.Arguments ?? [], DesktopName, options.WorkingDirectory);
+        process = new OwnedProcess(Path.GetFullPath(options.ExecutablePath), options.Arguments ?? [], DesktopName,
+            options.WorkingDirectory, isolateCursorAttributes: true);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
         timeout.CancelAfter(options.WindowTimeout ?? TimeSpan.FromSeconds(30));
         WindowHandle = await WindowNative.WaitForWindowAsync(process.Id, FindMainWindow, DesktopName, timeout.Token).ConfigureAwait(false);
+        process.SetCursorAttributesAllowed(false, WindowHandle);
+        await dispatcher.InvokeAsync(() =>
+        {
+            if (Presentation == PresentationMode.Background && WindowNative.InputDesktopName() == OriginalDesktopName)
+                WindowNative.OnDesktop(original, () => WindowNative.ClipCursor(0));
+            return true;
+        }, timeout.Token).ConfigureAwait(false);
+        if (options.CaptureRenderedClient) rendered = new RenderedWindowCapture(DesktopName, WindowHandle);
     }
     private nint FindMainWindow()
     {
@@ -94,6 +104,7 @@ internal sealed class DesktopSession : IGameSession, IIsolatedDesktopExtension
     public ValueTask<GameFrame> CaptureFrameAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
+        if (rendered != null) return rendered.CaptureAsync(cancellationToken);
         return dispatcher.InvokeAsync(() => capture.Capture(EnsureWindow(), cancellationToken), cancellationToken);
     }
     public async IAsyncEnumerable<GameFrame> StreamFramesAsync(int framesPerSecond = 60,
@@ -122,31 +133,60 @@ internal sealed class DesktopSession : IGameSession, IIsolatedDesktopExtension
         ThrowIfDisposed();
         await dispatcher.InvokeAsync(() =>
         {
-            if (mode == Presentation) return true;
             if (mode == PresentationMode.Foreground)
             {
+                if (mode == Presentation) return true;
                 if (WindowNative.InputDesktopName() != OriginalDesktopName)
                     throw new InvalidOperationException("Another desktop is active; refusing to replace it.");
                 WindowNative.OnDesktop(original, () => { WindowNative.Check(WindowNative.GetCursorPos(out savedCursor)); return true; });
-                WindowNative.Check(WindowNative.SwitchDesktop(desktop));
-                WindowNative.SetForegroundWindow(WindowHandle);
-                Presentation = mode;
+                process?.SetCursorAttributesAllowed(true, WindowHandle);
+                try
+                {
+                    WindowNative.Check(WindowNative.SwitchDesktop(desktop));
+                }
+                catch
+                {
+                    process?.SetCursorAttributesAllowed(false, WindowHandle);
+                    throw;
+                }
+                Presentation = PresentationMode.Foreground;
+                WindowNative.OnDesktop(desktop, () => WindowNative.SetForegroundWindow(WindowHandle));
                 return true;
             }
+
+            process?.SetCursorAttributesAllowed(false, WindowHandle);
             if (WindowNative.InputDesktopName() == DesktopName)
             {
-                input.Release(WindowHandle, DesktopName);
-                WindowNative.Check(WindowNative.SetCursorPos(savedCursor.X, savedCursor.Y));
+                WindowNative.OnDesktop(desktop, () => { input.Release(WindowHandle, DesktopName); return true; });
                 WindowNative.Check(WindowNative.SwitchDesktop(original));
+                WindowNative.OnDesktop(original, () =>
+                {
+                    WindowNative.ClipCursor(0);
+                    WindowNative.SetCursorPos(savedCursor.X, savedCursor.Y);
+                    return true;
+                });
             }
-            Presentation = mode;
+            Presentation = PresentationMode.Background;
             return true;
         }, cancellationToken).ConfigureAwait(false);
     }
     public async ValueTask SendInputAsync(GameInput operation, CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
-        await dispatcher.InvokeAsync(() => { input.Send(EnsureWindow(), operation, Presentation == PresentationMode.Foreground, DesktopName); return true; }, cancellationToken).ConfigureAwait(false);
+        await dispatcher.InvokeAsync(() =>
+        {
+            nint target = EnsureWindow();
+            if (Presentation == PresentationMode.Foreground)
+            {
+                WindowNative.OnDesktop(desktop, () => { input.Send(target, operation, true, DesktopName); return true; });
+            }
+            else
+            {
+                input.Send(target, operation, false, DesktopName);
+                process?.SetCursorAttributesAllowed(false, target);
+            }
+            return true;
+        }, cancellationToken).ConfigureAwait(false);
     }
     public ValueTask<nuint> SendWindowMessageAsync(uint message, nuint wparam = 0, nint lparam = 0, CancellationToken cancellationToken = default) =>
         dispatcher.InvokeAsync(() =>
@@ -177,6 +217,7 @@ internal sealed class DesktopSession : IGameSession, IIsolatedDesktopExtension
             catch (Exception error) { failure ??= System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error); }
         }
         await Step(() => windows.DisposeAsync()).ConfigureAwait(false);
+        if (rendered != null) await Step(() => rendered.DisposeAsync()).ConfigureAwait(false);
         await Step(() => SetPresentationAsync(PresentationMode.Background)).ConfigureAwait(false);
         disposed = true;
         await Step(async () => await dispatcher.InvokeAsync(() => { capture.Dispose(); return true; }).ConfigureAwait(false)).ConfigureAwait(false);

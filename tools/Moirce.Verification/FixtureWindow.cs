@@ -12,9 +12,13 @@ internal sealed class FixtureWindow : Form
     private long demoStarted;
     private bool returnRequested;
     private int clicks, wheelEvents;
+    private int clipCalls, clipDenied, lastClipError, clipX, clipY;
+    private bool ntClipBlocked;
+    private bool captureLoop;
     private Point mousePosition;
     private readonly List<(Point From, Point To)> strokes = [];
     private readonly System.Windows.Forms.Timer demoTimer = new() { Interval = 50 };
+    private readonly System.Windows.Forms.Timer captureLoopTimer = new() { Interval = 16 };
     internal const int CommandMessage = 0x8001;
 
     internal FixtureWindow(string directory)
@@ -25,6 +29,15 @@ internal sealed class FixtureWindow : Form
         Location = new Point(80, 80);
         ClientSize = new Size(320, 240);
         demoTimer.Tick += (_, _) => Invalidate();
+        captureLoopTimer.Tick += (_, _) =>
+        {
+            if (!captureLoop) return;
+            var rect = new WindowNative.Rect { Left = clipX, Top = clipY, Right = clipX + 1, Bottom = clipY + 1 };
+            if (ClipCursor(ref rect)) clipCalls++;
+            else { clipDenied++; lastClipError = Marshal.GetLastWin32Error(); }
+            WindowNative.SetCursorPos(clipX, clipY);
+            while (ShowCursor(false) >= 0) { }
+        };
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -67,6 +80,8 @@ internal sealed class FixtureWindow : Form
                 case 3: WindowNative.SetForegroundWindow(Handle); WriteState(); break;
                 case 6: StartDemo(message.LParam.ToInt32()); WriteState(); break;
                 case 7: RenderDwmFixture(message.LParam.ToInt32()); WriteState(); break;
+                case 8: SetCaptureLoop(message.LParam); WriteState(); break;
+                case 9: DirectSyscallClip(message.LParam); WriteState(); break;
             }
             message.Result = 1;
             return;
@@ -100,11 +115,40 @@ internal sealed class FixtureWindow : Form
         base.WndProc(ref message);
     }
 
+    private void SetCaptureLoop(nint packedPoint)
+    {
+        if (packedPoint == 0)
+        {
+            captureLoop = false;
+            captureLoopTimer.Stop();
+            WindowNative.ClipCursor(0);
+            while (ShowCursor(true) < 0) { }
+            ReleaseCapture();
+            return;
+        }
+        clipX = (short)(packedPoint.ToInt64() & 0xffff);
+        clipY = (short)((packedPoint.ToInt64() >> 16) & 0xffff);
+        clipCalls = 0;
+        clipDenied = 0;
+        lastClipError = 0;
+        captureLoop = true;
+        SetCapture(Handle);
+        captureLoopTimer.Start();
+    }
+
+    private void DirectSyscallClip(nint packedPoint)
+    {
+        int x = (short)(packedPoint.ToInt64() & 0xffff);
+        int y = (short)((packedPoint.ToInt64() >> 16) & 0xffff);
+        var rect = new WindowNative.Rect { Left = x, Top = y, Right = x + 1, Bottom = y + 1 };
+        ntClipBlocked = !NtUserClipCursor(ref rect);
+    }
+
     private void WriteState() => Program.WriteJson(Path.Combine(directory, "state.json"),
         new { hwnd = Handle.ToInt64(), pid = Environment.ProcessId, desktop = WindowNative.ObjectName(WindowNative.GetThreadDesktop(WindowNative.GetCurrentThreadId())),
             capture = GetCapture().ToInt64(), foreground = WindowNative.GetForegroundWindow().ToInt64(),
             width = ClientSize.Width, height = ClientSize.Height, demoSeconds, returnRequested,
-            clicks, wheelEvents, strokeSegments = strokes.Count, events });
+            clicks, wheelEvents, clipCalls, clipDenied, lastClipError, ntClipBlocked, strokeSegments = strokes.Count, events });
 
     private void StartDemo(int seconds)
     {
@@ -158,7 +202,11 @@ internal sealed class FixtureWindow : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) demoTimer.Dispose();
+        if (disposing)
+        {
+            captureLoopTimer.Dispose();
+            demoTimer.Dispose();
+        }
         base.Dispose(disposing);
     }
 
@@ -166,4 +214,7 @@ internal sealed class FixtureWindow : Form
     [DllImport("user32")] private static extern nint GetCapture();
     [DllImport("user32")] private static extern nint GetMessageExtraInfo();
     [DllImport("user32")] private static extern bool ReleaseCapture();
+    [DllImport("user32", SetLastError = true)] private static extern bool ClipCursor(ref WindowNative.Rect rect);
+    [DllImport("user32")] private static extern int ShowCursor(bool show);
+    [DllImport("win32u", SetLastError = true)] private static extern bool NtUserClipCursor(ref WindowNative.Rect rect);
 }

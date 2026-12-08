@@ -34,6 +34,9 @@ internal static class DesktopChecks
             report["backgroundMouseCapture"] = true;
             report["foregroundUnaffected"] = true;
             Console.WriteLine("Background down / captured outside drag / up / wheel: passed; foreground state unchanged.");
+            await VerifyBackground3DMouseCaptureIsolationAsync(session, desktop, directory);
+            report["background3DMouseIsolation"] = true;
+            Console.WriteLine("Background 3D ClipCursor / SetCursorPos / ShowCursor isolation: passed.");
             if (switchDesktop)
             {
                 using var guard = StartGuard(desktop, Math.Max(15, demoSeconds + 5));
@@ -68,10 +71,24 @@ internal static class DesktopChecks
                             await session.SendInputAsync(new ScrollInput(60, 80, 0, 120));
                             var state = await WaitState(desktop, directory, s => s.GetProperty("events").EnumerateArray().Any(e => e.GetProperty("extraInfo").GetInt64() == 0x4D4F4952));
                             Require(state.GetProperty("events").EnumerateArray().Any(e => e.GetProperty("extraInfo").GetInt64() == 0x4D4F4952), "SendInput marker missing.");
+                            if (cycle == 0)
+                            {
+                                nint clipArg = PackPoint(150, 150);
+                                await desktop.SendWindowMessageAsync(FixtureWindow.CommandMessage, 8, clipArg);
+                                await Task.Delay(60);
+                                WindowNative.Check(WindowNative.GetClipCursor(out var fgClip));
+                                Require(fgClip.Left == 150 && fgClip.Top == 150 && fgClip.Right == 151 && fgClip.Bottom == 151,
+                                    $"3D ClipCursor did not apply in Foreground mode: ({fgClip.Left},{fgClip.Top},{fgClip.Right},{fgClip.Bottom})");
+                            }
                         }
                         clock.Restart();
                         await session.SetPresentationAsync(PresentationMode.Background);
                         Require(WindowNative.InputDesktopName() == desktop.OriginalDesktopName, "Original desktop was not restored.");
+                        if (demoSeconds == 0 && cycle == 0)
+                        {
+                            Require(IsFullVirtualScreenClip(), "Main desktop ClipCursor remained restricted after returning to Background.");
+                            await desktop.SendWindowMessageAsync(FixtureWindow.CommandMessage, 8, 0);
+                        }
                         double returnMs = clock.Elapsed.TotalMilliseconds;
                         long deadline = Environment.TickCount64 + 1500;
                         while (Foreground() != before && Environment.TickCount64 < deadline) await Task.Delay(20);
@@ -90,6 +107,99 @@ internal static class DesktopChecks
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }
         finally { Directory.Delete(directory, true); }
     }
+    internal static async Task<int> MouseIsolationAsync()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "Moirce-Mouse-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            // Verify ThreadPool continuations from LaunchAsync never inherit the isolated desktop.
+            string poolDesktop = await Task.Run(async () =>
+            {
+                await using var session = await new DesktopBackend().LaunchAsync(new(Executable, ["--worker", directory]));
+                var desktop = session.GetExtension<IIsolatedDesktopExtension>()!;
+                string currentDesktop = WindowNative.ObjectName(WindowNative.GetThreadDesktop(WindowNative.GetCurrentThreadId()));
+                Require(currentDesktop == desktop.OriginalDesktopName, $"ThreadPool continuation inherited isolated desktop: {currentDesktop}");
+                await VerifyBackground3DMouseCaptureIsolationAsync(session, desktop, directory);
+                return currentDesktop;
+            });
+            Console.WriteLine($"ThreadPool desktop check ({poolDesktop}) and 3D mouse capture isolation: passed.");
+
+            // Verify launcher -> child process ClipCursor isolation via JobObject enumeration.
+            string childDir = Path.Combine(directory, "child");
+            Directory.CreateDirectory(childDir);
+            await using (var launcherSession = await new DesktopBackend().LaunchAsync(new(Executable, ["--launcher", childDir])))
+            {
+                var desktop = launcherSession.GetExtension<IIsolatedDesktopExtension>()!;
+                await VerifyBackground3DMouseCaptureIsolationAsync(launcherSession, desktop, childDir);
+            }
+            Console.WriteLine("Launcher -> child process 3D ClipCursor isolation (kernel WINSTA_WRITEATTRIBUTES): passed.");
+            return 0;
+        }
+        catch (Exception error) { Console.Error.WriteLine(error); return 1; }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    internal static int LaunchChildWorker(string directory)
+    {
+        var child = Process.Start(new ProcessStartInfo(Executable)
+        {
+            ArgumentList = { "--worker", directory },
+            UseShellExecute = false
+        })!;
+        child.WaitForExit();
+        return child.ExitCode;
+    }
+
+    private static async Task VerifyBackground3DMouseCaptureIsolationAsync(IGameSession session, IIsolatedDesktopExtension desktop, string directory)
+    {
+        var before = Foreground();
+        int targetX = before.X > 300 ? 150 : 450;
+        int targetY = before.Y > 300 ? 150 : 450;
+        nint packed = PackPoint(targetX, targetY);
+        await desktop.SendWindowMessageAsync(FixtureWindow.CommandMessage, 8, packed);
+        try
+        {
+            for (int i = 0; i < 25; i++)
+            {
+                await Task.Delay(16);
+                Require(IsFullVirtualScreenClip(), $"Main desktop ClipCursor leaked during 3D capture loop (sample {i}).");
+                var current = Foreground();
+                Require(current.Desktop == before.Desktop && current.Window == before.Window && current.Focus == before.Focus && current.Capture == before.Capture,
+                    $"Main desktop state changed during 3D mouse capture loop. Before={before}; Current={current}");
+                Require(current.X < targetX || current.X > targetX + 1 || current.Y < targetY || current.Y > targetY + 1,
+                    $"Main desktop cursor ({current.X},{current.Y}) was warped into isolated 1x1 clip box ({targetX},{targetY}).");
+            }
+            var state = await WaitState(desktop, directory, s => s.GetProperty("clipDenied").GetInt32() >= 10);
+            Require(state.GetProperty("clipCalls").GetInt32() == 0, "ClipCursor succeeded on isolated desktop in background mode.");
+            Require(state.GetProperty("lastClipError").GetInt32() == 5, $"Expected ERROR_ACCESS_DENIED (5), got {state.GetProperty("lastClipError").GetInt32()}.");
+
+            await session.SendInputAsync(new PointerInput(PointerPhase.Down, 40, 60));
+            await session.SendInputAsync(new PointerInput(PointerPhase.Up, 40, 60));
+            Require(IsFullVirtualScreenClip(), "Main desktop ClipCursor leaked after background pointer input.");
+        }
+        finally
+        {
+            await desktop.SendWindowMessageAsync(FixtureWindow.CommandMessage, 8, 0);
+        }
+
+        // Verify direct win32u!NtUserClipCursor syscall is immediately denied by the NT kernel.
+        await desktop.SendWindowMessageAsync(FixtureWindow.CommandMessage, 9, packed);
+        var directState = await State(desktop, directory);
+        Require(directState.GetProperty("ntClipBlocked").GetBoolean(), "Direct NtUserClipCursor syscall was not denied by kernel.");
+        Require(IsFullVirtualScreenClip(), "Main desktop ClipCursor changed after direct NtUserClipCursor call.");
+    }
+
+    private static bool IsFullVirtualScreenClip()
+    {
+        WindowNative.Check(WindowNative.GetClipCursor(out var clip));
+        int vLeft = WindowNative.GetSystemMetrics(76), vTop = WindowNative.GetSystemMetrics(77);
+        int vRight = vLeft + WindowNative.GetSystemMetrics(78), vBottom = vTop + WindowNative.GetSystemMetrics(79);
+        return clip.Left <= vLeft && clip.Top <= vTop && clip.Right >= vRight && clip.Bottom >= vBottom;
+    }
+
+    private static nint PackPoint(int x, int y) => (nint)((x & 0xffff) | ((y & 0xffff) << 16));
+
     private static void Require(bool condition, string error) { if (!condition) throw new IOException(error); }
     private static async Task<JsonElement> State(IIsolatedDesktopExtension desktop, string directory)
     {
